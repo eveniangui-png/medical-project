@@ -6,7 +6,8 @@ Dans le cadre de la modernisation du système d'information de santé d'un clien
 
 ### Objectifs principaux :
 - **Flexibilité du schéma :** Modéliser les données médicales sous forme de documents JSON/BSON avec typage strict (dates ISO, montants numériques) pour faciliter l'évolution future des attributs de santé.
-- **Conteneurisation complète :** Déployer un environnement reproductible et isolé via **Docker** (`Dockerfile` dédié pour l'application Python et `docker-compose.yml` pour orchestrer l'application et MongoDB).
+- **Sécurité et contrôle d'accès (RBAC) :** Mettre en place l'authentification SCRAM-SHA-256, des rôles applicatifs dédiés (`migrate_role`, `medecin`, `infirmiere`) via `init-roles.js`, un réseau isolé (`medical_net`), une liaison locale restreinte (`127.0.0.1:27017`) et un volume persistant (`mongodb_data`).
+- **Conteneurisation complète :** Déployer un environnement reproductible et isolé via **Docker** (`Dockerfile` dédié pour l'application Python et `docker-compose.yml` pour orchestrer `mongo` et `migrate`).
 - **Optimisation & Qualité :** Automatiser le pipeline ETL via un script Python (`migrate.py`) utilisant l'insertion par lots (*Bulk Insert* de 10 000 documents) et valider l'intégrité globale avec une suite de tests (`pytest`).
 - **Préparation au Cloud (AWS) :** Concevoir l'architecture cible scalable sur **AWS** (Amazon S3, Amazon DocumentDB, AWS Fargate).
 
@@ -17,57 +18,59 @@ Dans le cadre de la modernisation du système d'information de santé d'un clien
 ```text
 medical-project/
 │
-├── .gitignore                 # Fichiers et dossiers ignorés par Git (venv/, __pycache__/, .DS_Store)
+├── .env                       # Variables d'environnement sensibles (ignoré par Git)
+├── .env.example               # Modèle de variables d'environnement (identifiants, rôles, base)
+├── .gitignore                 # Fichiers et dossiers ignorés par Git (venv/, __pycache__/, .env, .DS_Store)
 ├── Dockerfile                 # Image Docker légère (python:3.11-slim) pour le script de migration
-├── docker-compose.yml         # Orchestration multi-conteneurs (MongoDB + Application ETL)
+├── docker-compose.yml         # Orchestration multi-conteneurs (medical_mongo_db + medical_migrate)
 ├── healthcare_dataset.csv     # Dataset source (55 500 lignes, 15 attributs)
+├── init-roles.js              # Initialisation des rôles et comptes applicatifs (SCRAM-SHA-256)
 ├── migrate.py                 # Pipeline ETL principal : nettoyage, typage et insertion par lots (Pandas/PyMongo)
 ├── test_migration.py          # Suite de tests d'intégrité automatisée (Pytest)
 ├── requirements.txt           # Liste des dépendances Python (pandas, pymongo, pytest)
 └── README.md                  # Documentation technique détaillée du projet
 ```
 
-##  🛠️ 3. Technologies et Stack Technique
-
+## 🛠️ 3. Technologies et Stack Technique
 
 - **Langage de programmation :** Python 3.x
 - **Traitement de données :** `pandas` (lecture CSV et conversion BSON)
 - **Pilote MongoDB :** `pymongo`
 - **Conteneurisation :** Docker Desktop, Docker Compose (Image officielle `mongo:7.0`)
+- **Sécurité & Authentification :** SCRAM-SHA-256, contrôle d'accès basé sur les rôles (RBAC), réseau bridge dédié (`medical_net`), volume `mongodb_data`
 - **Tests unitaires & Intégrité :** `pytest`
 - **Base de données NoSQL :** MongoDB 7.0 (Local), Amazon DocumentDB (Cible Cloud AWS)
+
 ---
 
 ## 🚀 4. Guide d'Installation et d'Exécution Pas-à-Pas
 
-
 ### Prérequis Système
 - **Docker Desktop** installé et démarré.
+- Un fichier `.env` configuré à partir de `.env.example` (identifiants administrateur, comptes et mots de passe des rôles, nom de base et de collection).
 
-
-### Étape 1 :Se placer dans le dossier du projet (Exécution 100 % Conteneurisée via Docker Compose (Recommandé)):
+### Étape 1 : Se placer dans le dossier du projet
 ```bash
 cd ~/Desktop/medical-project
 ```
 
-### Étape 2 :Construire l'image et lancer l'infrastructure complète (MongoDB + Pipeline ETL) :
+### Étape 2 : Construire l'image et lancer l'infrastructure complète (`mongo` + `migrate`) :
 ```bash
-docker compose up --build
+docker compose up -d --build && docker compose logs -f migrate
 ```
 
-Docker va automatiquement démarrer le conteneur mongodb-local, construire l'image de migration-app via le Dockerfile, et exécuter la migration de bout en bout.
+Docker démarre le conteneur `medical_mongo_db` (avec contrôle de santé `healthcheck` et exécution de `init-roles.js`), attend qu'il soit sain, puis lance `medical_migrate` sur le réseau `medical_net` pour charger les données vers MongoDB.
 
-*Résultat attendu dans la console :*
+*Résultat attendu dans les logs de `migrate` :*
 ```text
 ============================================================
 🚀 DÉBUT DE LA MIGRATION VERS MONGODB
 ============================================================
-📖 Chargement du fichier CSV : healthcare_dataset.csv...
+📖 Chargement du fichier CSV : /app/input/healthcare_dataset.csv...
 -> 55500 lignes chargées depuis le CSV.
 🧹 Nettoyage et typage des données en cours...
-🔌 Connexion à MongoDB (mongodb://localhost:27017/)...
+🔌 Connexion à MongoDB...
 ⚙️ Création des index (Medical Condition, Age)...
-🗑️ Nettoyage de la collection 'patients' avant insertion...
 📥 Insertion des données par lots de 10000 documents...
    -> 10000 / 55500 documents insérés...
    -> 20000 / 55500 documents insérés...
@@ -80,26 +83,48 @@ Docker va automatiquement démarrer le conteneur mongodb-local, construire l'ima
 📊 Total de documents dans MongoDB : 55500
 ============================================================
 ```
-*Pour vérifier que le conteneur tourne correctement :*
+*Pour vérifier l'état des conteneurs :*
 ```bash
-docker ps
+docker compose ps
 ```
 
-### Étape 3 : Lancer la suite d'assurance qualité (pytest)
+### Étape 3 : Lancer la suite d'assurance qualité (`pytest`)
 
-Exécutez les tests d'intégration et de validation des données directement dans le conteneur `app` (sur le réseau interne Docker), afin d'éviter toute dépendance à l'environnement Python local :
+Exécutez les tests d'intégration et de validation des données directement sur le réseau interne Docker (`medical_net`) avec les variables d'environnement de `.env` :
 
 ```bash
-docker compose run --rm -e MONGO_URI=mongodb://mongodb:27017/medical_db app pytest test_migration.py
-```
-*Pour vérifier que le script a bien fonctionné :*
-```bash
-docker compose run --rm -e MONGO_URI=mongodb://mongodb:27017/medical_db app pytest test_migration.py
+set -a && source .env && set +a
+docker compose run --rm migrate pytest test_migration.py
 ```
 
-## 🔍 5. Conception et Modélisation NoSQL
-Structure des Données (medical_db / patients)
-Chaque ligne du CSV original est nettoyée, typée (conversion des dates et valeurs numériques, gestion des valeurs nulles NaN vers None) et convertie en un document JSON/BSON structuré au format suivant :
+---
+
+## 🔐 5. Sécurité, Authentification (SCRAM-SHA-256) et Contrôle d'Accès (RBAC)
+
+### Mécanisme d'authentification : SCRAM-SHA-256
+
+L'instance MongoDB (`mongo:7.0`) impose l'authentification et s'appuie sur **SCRAM-SHA-256** (*Salted Challenge Response Authentication Mechanism* avec SHA-256) pour l'authentification des comptes :
+
+- **Pas de mot de passe en clair sur le réseau :** le client et le serveur échangent des preuves cryptographiques basées sur un sel (*salt*) et des itérations de hachage SHA-256 plutôt que de transmettre le mot de passe en clair.
+- **Protection renforcée contre le rejeu et le craquage :** chaque authentification repose sur un *challenge* aléatoire et chaque utilisateur dispose d'un sel distinct, limitant l'efficacité des attaques par dictionnaire hors ligne ou par rejeu.
+- **Cloisonnement réseau, exposition locale et persistance :** les services communiquent via le réseau privé `medical_net`, le port `27017` n'est lié qu'à `127.0.0.1` sur la machine hôte, le script d'initialisation `init-roles.js` est monté en lecture seule (`:ro`), et les données sont conservées dans le volume nommé `mongodb_data`.
+
+### Rôles créés (`init-roles.js`) et justification
+
+Les rôles et utilisateurs sont créés lors de l'initialisation de la base via `init-roles.js` à partir des variables définies dans `.env` :
+
+| Rôle | Périmètre / Droits | Justification |
+| :--- | :--- | :--- |
+| `migrate_role` | Droits d'écriture/insertion et de gestion de collection nécessaires à la migration et à la mise à jour des données dans `medical_db` | Applique le principe du moindre privilège au service `medical_migrate` : il peut charger et maintenir les données patients sans disposer de droits administrateur globaux (`root`). |
+| `medecin` | Accès adapté aux besoins cliniques sur les données de `medical_db` (lecture et opérations cliniques prévues dans `init-roles.js`) | Permet au corps médical de consulter et exploiter les informations nécessaires au suivi clinique tout en restant restreint à la base `medical_db`. |
+| `infirmiere` | Accès restreint aux opérations utiles au suivi infirmier dans `medical_db` | Limite l'exposition des données sensibles selon la fonction et évite d'attribuer des privilèges larges ou administratifs non requis pour le rôle infirmier. |
+
+---
+
+## 🔍 6. Conception et Modélisation NoSQL
+
+### Structure des Données (`medical_db` / `patients`)
+Chaque ligne du CSV original est nettoyée, typée (conversion des dates et valeurs numériques, gestion des valeurs nulles `NaN` vers `None`) et convertie en un document JSON/BSON structuré au format suivant :
 
 ```json
 {
@@ -123,17 +148,19 @@ Chaque ligne du CSV original est nettoyée, typée (conversion des dates et vale
 ```
 
 ### Stratégie d'Indexation et Performance
-Optimisation mémoire : Insertion par lots (chunks) de 10 000 documents (BATCH_SIZE = 10000) via insert_many().
-Indexation B-Tree : Pour accélérer les requêtes analytiques et filtrages médicaux fréquents, des index ascendants ont été configurés sur les champs Medical Condition et Age :
+- **Optimisation mémoire :** Insertion par lots (*chunks*) de 10 000 documents (`BATCH_SIZE = 10000`) via `insert_many()`.
+- **Indexation B-Tree :** Pour accélérer les requêtes analytiques et filtrages médicaux fréquents, des index ascendants ont été configurés sur les champs `Medical Condition` et `Age` :
 
-```Python
+```python
 collection.create_indexes([
     IndexModel([("Medical Condition", ASCENDING)]),
     IndexModel([("Age", ASCENDING)])
 ])
 ```
 
-## 🧪 6. Plan d'Assurance Qualité & Tests d'Intégrité (`test_migration.py`)
+---
+
+## 🧪 7. Plan d'Assurance Qualité & Tests d'Intégrité (`test_migration.py`)
 
 La validation du pipeline repose sur 3 tests automatisés exécutés avec Pytest :
 
@@ -143,7 +170,7 @@ La validation du pipeline repose sur 3 tests automatisés exécutés avec Pytest
 
 ---
 
-## ☁️ 7. Architecture Cible & Stratégie Cloud (AWS)
+## ☁️ 8. Architecture Cible & Stratégie Cloud (AWS)
 
 Pour répondre aux enjeux de montée en charge, de haute disponibilité et de sécurité des données de santé (HDS / HIPAA), l'infrastructure est prête à être migrée sur le Cloud **AWS** :
 
@@ -161,10 +188,11 @@ Pour répondre aux enjeux de montée en charge, de haute disponibilité et de s�
 
 ---
 
-## 📝 8. Journal de Bord & Suivi de Projet
-- [x] Initialisation du repository (medical-project), configuration de .gitignore et de l'environnement virtuel (venv).
-- [x] Conteneurisation complète via Dockerfile et orchestration multi-services via docker-compose.yml.
-- [x] Écriture et optimisation du script ETL migrate.py (nettoyage, typage, indexation et insertion par lots de 55 500 documents).
-- [x] Développement de la suite de tests automatisée test_migration.py (pytest).
-- [x] Validation des critères d'intégrité de données.
+## 📝 9. Journal de Bord & Suivi de Projet
+- [x] Initialisation du repository (`medical-project`), configuration de `.gitignore` et de l'environnement virtuel (`venv`).
+- [x] Conteneurisation complète via `Dockerfile` et orchestration multi-services via `docker-compose.yml` (`medical_mongo_db` et `medical_migrate`).
+- [x] Sécurisation de l'accès et de l'infrastructure : authentification SCRAM-SHA-256, rôles RBAC (`migrate_role`, `medecin`, `infirmiere`) via `init-roles.js`, réseau `medical_net`, liaison `127.0.0.1:27017` et volume `mongodb_data`.
+- [x] Écriture et optimisation du script ETL `migrate.py` (nettoyage, typage, indexation et insertion par lots de 55 500 documents).
+- [x] Développement de la suite de tests automatisée `test_migration.py` (`pytest`).
+- [x] Validation des critères d'intégrité de données (55 500 documents migrés et vérifiés dans MongoDB).
 - [x] Conception du dossier d'architecture pour le déploiement sur AWS.
