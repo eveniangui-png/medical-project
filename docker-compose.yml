@@ -1,21 +1,60 @@
 services:
-  mongodb:
+  mongo:
     image: mongo:7.0
-    container_name: mongodb-local
+    container_name: medical_mongo_db
+    env_file:
+      - .env
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE}
+      MONGO_COLLECTION: ${MONGO_COLLECTION}
+      MONGO_MIGRATE_USER: ${MONGO_MIGRATE_USER}
+      MONGO_MIGRATE_PASSWORD: ${MONGO_MIGRATE_PASSWORD}
+      MONGO_MEDECIN_USER: ${MONGO_MEDECIN_USER}
+      MONGO_MEDECIN_PASSWORD: ${MONGO_MEDECIN_PASSWORD}
+      MONGO_INFIRMIERE_USER: ${MONGO_INFIRMIERE_USER}
+      MONGO_INFIRMIERE_PASSWORD: ${MONGO_INFIRMIERE_PASSWORD}
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongodb_data:/data/db
+      - ./init-roles.js:/docker-entrypoint-initdb.d/init-roles.js:ro
+    networks:
+      - medical_net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u \"$MONGO_INITDB_ROOT_USERNAME\" -p \"$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"db.adminCommand('ping')\""
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
 
-  app:
+  migrate:
     build: .
-    container_name: migration-app
+    container_name: medical_migrate
+    env_file:
+      - .env
     depends_on:
-      - mongodb
+      mongo:
+        condition: service_healthy
     environment:
-      - MONGO_URI=mongodb://mongodb:27017/medical_db
-      - DB_NAME=medical_db
-      - COLLECTION_NAME=patients
+      MONGO_URI: "mongodb://${MONGO_MIGRATE_USER}:${MONGO_MIGRATE_PASSWORD}@mongo:27017/${MONGO_INITDB_DATABASE}?authSource=${MONGO_INITDB_DATABASE}"
+      MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE}
+      MONGO_COLLECTION: ${MONGO_COLLECTION}
+      CSV_PATH: ${CSV_PATH:-/app/data/healthcare_dataset.csv}
+      BATCH_SIZE: ${BATCH_SIZE:-10000}
+    volumes:
+      - /Users/eveniangui/Desktop/medical-project/healthcare_dataset.csv:/app/data/healthcare_dataset.csv:ro
+    networks:
+      - medical_net
 
 volumes:
   mongodb_data:
+
+networks:
+  medical_net:
+    driver: bridge
